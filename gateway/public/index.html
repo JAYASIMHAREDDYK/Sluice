@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Sluice transaction ingestion and ledger operations console">
+  <title>Overview · Sluice</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div class="shell">
+    <header class="masthead">
+      <a class="brand" href="#overview">
+        <span>Sluice</span><small>Transaction Operations</small>
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#overview" data-view="overview">Overview</a>
+        <a href="#ledger" data-view="ledger">Ledger</a>
+        <a href="#lab" data-view="lab">Transaction testing</a>
+      </nav>
+      <div class="gateway-state"><span class="status-dot" id="gatewayDot"></span><span id="gatewayStatus">Checking gateway</span></div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      <header class="topbar">
+        <span id="breadcrumb">Operations <span aria-hidden="true">/</span> <strong>Overview</strong></span>
+        <div class="toolbar">
+          <label class="live-toggle"><input type="checkbox" id="autoRefresh" checked> Auto-refresh</label>
+          <button class="button" id="refreshBtn" type="button">Refresh</button>
+        </div>
+      </header>
+      <div class="workspace">
+        <section id="overviewView" aria-labelledby="overviewTitle">
+          <div class="page-heading">
+            <h1 id="overviewTitle">Transaction overview</h1>
+            <a href="#lab" class="button primary">Test a transaction</a>
+          </div>
+
+          <details class="panel getting-started" open>
+            <summary>What Sluice does and how to use it</summary>
+            <div class="getting-started-content">
+              <p>Sluice accepts transaction requests, puts them in a queue, and saves them to the ledger in the background. The ledger shows saved transactions and their effect on account balances.</p>
+              <ol>
+                <li><a href="#lab">Send a test transaction.</a> Enter an organization ID, account ID, and amount. If you retry the same transaction, reuse its request key.</li>
+                <li><a href="#ledger">Find it in the ledger.</a> An accepted request is still queued. Filter by organization and account to see when it has been saved.</li>
+                <li><strong>Check this overview.</strong> Use the queue backlog to see if the worker is falling behind, and service health to check which services are available.</li>
+              </ol>
+            </div>
+          </details>
+
+          <div class="metrics" aria-label="Pipeline metrics">
+            <article class="metric"><h2>Saved transactions</h2><strong id="transactionsCount">—</strong><small id="idempotencyCount">Saved to the ledger</small></article>
+            <article class="metric"><h2>Total transaction amount</h2><strong id="totalVolume">—</strong><small id="accountCount">Sum of saved transactions</small></article>
+            <article class="metric"><h2>Queue backlog</h2><strong id="consumerLag">—</strong><small>How far the worker is behind</small></article>
+            <article class="metric"><h2>Failed queue position</h2><strong id="dlqMessages">—</strong><small id="dlqTopic">Cumulative position in the failed queue</small></article>
+          </div>
+          <p class="notice" id="metricsNotice" hidden></p>
+
+          <div class="overview-grid">
+            <section class="panel queue" aria-labelledby="recentTitle">
+              <div class="panel-head">
+                <h2 id="recentTitle">Recent saved transactions</h2>
+                <a class="button" href="#ledger">Open ledger</a>
+              </div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Recent transactions">
+                <table><thead><tr><th scope="col">Date and time</th><th scope="col">Organization</th><th scope="col">Account</th><th scope="col">Transaction ID</th><th scope="col" class="number">Amount</th></tr></thead>
+                  <tbody id="recentRows"><tr><td colspan="5" class="table-message">Loading transactions…</td></tr></tbody>
+                </table>
+              </div>
+            </section>
+            <aside class="monitor" aria-label="Pipeline monitoring">
+              <section class="panel" aria-labelledby="lagTitle">
+                <div class="panel-head">
+                  <div><h2 id="lagTitle">Queue backlog</h2><p id="lagTopic">Transactions waiting on the worker</p></div>
+                  <span class="label" id="sampleCount">This session</span>
+                </div>
+                <div class="chart" id="chartRegion">
+                  <div class="axis" id="chartAxis" aria-hidden="true"></div>
+                  <div class="plot">
+                    <canvas id="lagChart" role="img" aria-label="Queue backlog history"></canvas>
+                    <p id="chartHint">Waiting for a Kafka sample…</p>
+                  </div>
+                  <div class="chart-times" id="chartTimes" aria-hidden="true"></div>
+                </div>
+              </section>
+              <section class="panel" aria-labelledby="healthTitle">
+                <div class="panel-head"><h2 id="healthTitle">Service health</h2></div>
+                <dl class="health-list" id="healthList">
+                  <div><dt>Redis<small>Request limits and duplicate checks</small></dt><dd data-component="redis">Checking</dd></div>
+                  <div><dt>Kafka<small>Transaction queue</small></dt><dd data-component="kafka">Checking</dd></div>
+                  <div><dt>PostgreSQL<small>Accounts and ledger</small></dt><dd data-component="postgres">Checking</dd></div>
+                </dl>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <section id="ledgerView" aria-labelledby="ledgerTitle" hidden>
+          <div class="page-heading"><h1 id="ledgerTitle">Ledger</h1></div>
+          <section class="panel" aria-label="Ledger records">
+            <div class="panel-head ledger-head">
+              <div class="segments" aria-label="Ledger record type">
+                <button class="button" type="button" data-record="transactions" aria-pressed="true">Transactions</button>
+                <button class="button" type="button" data-record="accounts" aria-pressed="false">Accounts</button>
+              </div>
+              <p id="ledgerSummary" role="status"></p>
+            </div>
+            <form id="filters" class="filters">
+              <label>Organization ID<input id="filterTenant" name="tenant_id" placeholder="All organizations" maxlength="128"></label>
+              <label>Account ID<input id="filterAccount" name="account_id" placeholder="All accounts" maxlength="128"></label>
+              <label>Rows per view<select id="filterLimit" name="limit"><option>25</option><option selected>50</option><option>100</option><option>200</option></select></label>
+              <button type="submit" class="button primary">Apply filters</button>
+              <button type="reset" class="button">Reset</button>
+            </form>
+            <div class="table-wrap" id="transactionTable" tabindex="0" role="region" aria-label="Saved transactions">
+              <table><thead><tr><th scope="col">Date and time</th><th scope="col">Organization</th><th scope="col">Account</th><th scope="col">Transaction ID</th><th scope="col">Request key</th><th scope="col" class="number">Amount</th></tr></thead>
+                <tbody id="transactionRows"><tr><td colspan="6" class="table-message">Loading transactions…</td></tr></tbody>
+              </table>
+            </div>
+            <div class="table-wrap" id="accountTable" tabindex="0" role="region" aria-label="Account balances" hidden>
+              <table><thead><tr><th scope="col">Organization</th><th scope="col">Account</th><th scope="col" class="number">Balance</th></tr></thead>
+                <tbody id="accountRows"><tr><td colspan="3" class="table-message">Loading accounts…</td></tr></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <section id="labView" aria-labelledby="labTitle" hidden>
+          <div class="page-heading"><h1 id="labTitle">Transaction testing</h1></div>
+          <div class="lab-grid">
+            <section class="panel" aria-labelledby="requestTitle">
+              <div class="panel-head"><div><h2 id="requestTitle">Send a test transaction</h2></div></div>
+              <form id="txForm" class="request-form">
+                <fieldset id="requestFields">
+                  <legend class="sr-only">Transaction fields</legend>
+                  <label>Organization ID<input id="tenantId" maxlength="128" required></label>
+                  <label>Account ID<input id="accountId" maxlength="128" required></label>
+                  <label>Amount<input id="amount" type="number" min="1" max="9007199254740991" step="1" required></label>
+                  <label for="idempotencyKey">Request key</label>
+                  <div class="input-row"><input id="idempotencyKey" maxlength="128" aria-describedby="keyHelp" required><button class="button" id="newKeyBtn" type="button">Generate key</button></div>
+                  <small id="keyHelp" class="field-note">Reuse the same key when retrying the same transaction.</small>
+                  <label class="live-toggle"><input type="checkbox" id="useHeaders" checked> Send organization ID and request key in HTTP headers</label>
+                  <button class="button primary" type="submit">Submit transaction</button>
+                </fieldset>
+                <p class="form-note">An accepted request is queued. Open the ledger to see when it has been saved.</p>
+                <details>
+                  <summary>Duplicate requests and traffic tests</summary>
+                  <p>Resend uses the details from your last submission. Traffic tests can create ledger entries for this organization and account.</p>
+                  <div class="test-actions">
+                    <button type="button" class="button" data-action="replay" disabled>Resend last request</button>
+                    <button type="button" class="button" data-action="mismatch" disabled>Resend with a different amount</button>
+                    <button type="button" class="button" data-action="race">Send 20 copies at once</button>
+                    <button type="button" class="button" data-action="burst">Send 120 distinct requests</button>
+                  </div>
+                </details>
+              </form>
+            </section>
+
+            <section class="panel" aria-labelledby="traceTitle">
+              <div class="panel-head"><div><h2 id="traceTitle">Request log</h2><p>Outcome, response time, and technical details</p></div><button class="button" type="button" id="clearLogBtn" disabled>Clear</button></div>
+              <p id="requestStatus" class="sr-only" role="status"></p>
+              <div class="request-log" id="requestLog"><p class="empty">Sent requests will appear here.</p></div>
+            </section>
+          </div>
+        </section>
+        <footer id="syncStatus">Connecting to gateway…</footer>
+      </div>
+    </main>
+  </div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

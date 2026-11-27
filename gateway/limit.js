@@ -20,7 +20,7 @@ end
 
 if tokens >= 1 then
   tokens = tokens - 1
-  redis.call('HMSET', KEYS[1], 'tokens', tokens, 'last', last)
+  redis.call('HSET', KEYS[1], 'tokens', tokens, 'last', last)
   redis.call('EXPIRE', KEYS[1], math.ceil(capacity / rate) + 60)
   return { 1, 0 }
 end
@@ -30,22 +30,35 @@ local retry_after = math.ceil(missing / rate)
 if retry_after < 1 then
   retry_after = 1
 end
-redis.call('HMSET', KEYS[1], 'tokens', tokens, 'last', last)
-redis.call('EXPIRE', KEYS[1], math.ceil(capacity / rate) + 60)
 return { 0, retry_after }
 `;
 
+/**
+ * Checks and consumes one token from a tenant's Redis-backed token bucket.
+ *
+ * @param {import('ioredis').default} redis
+ * @param {string} tenantId
+ * @param {number} [capacity=100]
+ * @param {number} [rate=50]
+ * @returns {Promise<{ allowed: boolean, retryAfter: number }>}
+ */
 export async function allowRequest(redis, tenantId, capacity = 100, rate = 50) {
-  if (!redis.tokenBucket) {
+  if (!Number.isFinite(capacity) || capacity <= 0) {
+    throw new RangeError('capacity must be a finite positive number');
+  }
+  if (!Number.isFinite(rate) || rate <= 0) {
+    throw new RangeError('rate must be a finite positive number');
+  }
+  if (typeof redis.tokenBucket !== 'function') {
     redis.defineCommand('tokenBucket', {
       numberOfKeys: 1,
       lua: script
     });
   }
-  const key = `limit:${tenantId}`;
+  const key = `limit:${encodeURIComponent(tenantId)}`;
   const [allowed, retryAfter] = await redis.tokenBucket(key, capacity, rate);
   return {
-    allowed: allowed === 1,
+    allowed: Number(allowed) === 1,
     retryAfter: Number(retryAfter)
   };
 }
