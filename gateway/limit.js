@@ -23,16 +23,16 @@ if tokens >= 1 then
   redis.call('HMSET', KEYS[1], 'tokens', tokens, 'last', last)
   redis.call('EXPIRE', KEYS[1], math.ceil(capacity / rate) + 60)
   return { 1, 0 }
-else
-  local missing = 1 - tokens
-  local retry_after = math.ceil(missing / rate)
-  if retry_after < 1 then
-    retry_after = 1
-  end
-  redis.call('HMSET', KEYS[1], 'tokens', tokens, 'last', last)
-  redis.call('EXPIRE', KEYS[1], math.ceil(capacity / rate) + 60)
-  return { 0, retry_after }
 end
+
+local missing = 1 - tokens
+local retry_after = math.ceil(missing / rate)
+if retry_after < 1 then
+  retry_after = 1
+end
+redis.call('HMSET', KEYS[1], 'tokens', tokens, 'last', last)
+redis.call('EXPIRE', KEYS[1], math.ceil(capacity / rate) + 60)
+return { 0, retry_after }
 `;
 
 export async function allowRequest(redis, tenantId, capacity = 100, rate = 50) {
