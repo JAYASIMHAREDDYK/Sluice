@@ -38,10 +38,10 @@ app.post('/transactions', async (req, reply) => {
   const initialResponse = { status: 'queued', id: transactionId };
 
   const seen = await alreadySeen(redis, tenantId, idempotencyKey, bodySha, initialResponse);
+  if (seen.seen && !seen.match) {
+    return reply.status(422).send({ error: 'idempotency key reused with different body' });
+  }
   if (seen.seen) {
-    if (!seen.match) {
-      return reply.status(422).send({ error: 'idempotency key reused with different body' });
-    }
     return reply.status(202).send(seen.response);
   }
 
