@@ -1,16 +1,27 @@
 {
   "name": "sluice",
   "version": "1.0.0",
+  "license": "MIT",
   "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
   "scripts": {
     "gateway": "node gateway/main.js",
     "worker": "node worker/main.js",
-    "test": "node --test idempotency.test.js"
+    "lint": "eslint .",
+    "test:unit": "node --test unit.test.js",
+    "test:integration": "node --test idempotency.test.js",
+    "test": "node --test unit.test.js idempotency.test.js"
   },
   "dependencies": {
-    "fastify": "^4.26.2",
+    "fastify": "^5.12.8",
     "ioredis": "^5.4.1",
     "kafkajs": "^2.2.4",
     "pg": "^8.11.3"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.15.0"
   }
 }
