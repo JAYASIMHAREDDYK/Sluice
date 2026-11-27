@@ -121,7 +121,7 @@ Use a fresh request key for a new transaction. If the result of a previous attem
 ## Delivery and failure behavior
 
 - Kafka delivery can replay records. The database unique constraint protects the balance effect from repeat delivery.
-- The worker normally resolves valid records after PostgreSQL commits. In a mixed batch, it can resolve a later malformed record before an earlier valid record is saved. If the write then fails, KafkaJS can commit past that earlier record. See the [worker walkthrough](docs/CODE_WALKTHROUGH.md#workermainjs).
+- The worker normally resolves valid records after PostgreSQL commits. In a mixed batch, it can resolve a later malformed record before an earlier valid record is saved. If the write then fails, KafkaJS can commit past that earlier record.
 - Malformed records go to the dead-letter topic immediately. Permanent database failures go there after five isolated attempts by default. Transient database failures leave that retry budget alone. Moving a record to the dead-letter topic breaks end-to-end ordering for that account.
 - The local setup has one Kafka broker. With replication factor and minimum in-sync replicas both set to one, `acks: -1` adds no replica durability over `acks: 1`.
 
@@ -165,8 +165,3 @@ These measurements come from the earlier implementation, before the gateway and 
 | Worker write throughput | ~625 transactions/s |
 
 HTTP timings measure queue acceptance. Worker throughput measures database writes.
-
-## Further reading
-
-- [Code walkthrough](docs/CODE_WALKTHROUGH.md)
-- [Interview questions](docs/INTERVIEW_QA.md)
