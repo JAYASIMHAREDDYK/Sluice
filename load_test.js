@@ -1,6 +1,8 @@
 import http from 'k6/http';
 import { check } from 'k6';
 
+// Note: 100 VUs across 10 tenants exceeds default gateway RATE_PER_SECOND=50.
+// Run gateway with elevated limits (e.g. RATE_CAPACITY=5000 RATE_PER_SECOND=5000) for throughput benchmarking.
 export const options = {
   stages: [
     { duration: '10s', target: 50 },

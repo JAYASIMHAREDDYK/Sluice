@@ -1,110 +1,172 @@
 # Sluice
 
-A small event-driven transaction ingestion gateway built in Node.js.
+Sluice accepts transaction requests over HTTP, queues them in Kafka, and saves them to PostgreSQL in the background. The gateway handles rate limits and retries. The worker records each transaction and updates the account balance in one database transaction.
 
-## Run
+The operations console shows saved transactions, account balances, queue backlog, and service health. Its transaction testing page lets you send a request and see what happens when you resend it.
 
-Start the services with Docker Compose:
+![Sluice overview with the getting-started guide, recent transactions, queue backlog, and service health](docs/screenshots/overview.jpg)
+
+The console screenshots use sample data.
+
+## Run locally
+
+Use Node.js 20.19 or newer and Docker Compose. From the repository root:
 
 ```bash
-docker compose up -d
+npm ci
+docker compose up -d --wait postgres redis kafka
+docker compose up --exit-code-from kafka-init kafka-init
 ```
 
-Install dependencies and start the gateway and worker:
+Start the gateway and worker in separate terminals:
 
 ```bash
-npm install
 npm run gateway
+```
+
+```bash
 npm run worker
 ```
 
-Run tests:
+Open [the console](http://localhost:3000/). The defaults connect to the services started by Compose. To override them, copy [.env.example](.env.example) to `.env`, then use `node --env-file=.env gateway/main.js` and `node --env-file=.env worker/main.js` to start the processes.
 
-```bash
-npm test
-```
+## Use the console
+
+1. Open **Transaction testing** and enter an organization ID, account ID, and positive whole-number amount. The console generates a request key.
+2. Submit the transaction. **Accepted** means Kafka acknowledged the request. Open **Ledger** and filter by organization and account to see when the worker has saved it.
+3. Use **Resend last request** to retry with the same request key and details. While the completed response is cached, a successful retry returns the original transaction ID.
+4. Return to **Overview** to check service health and see how far the worker is behind the queue.
+
+<details>
+<summary>Ledger screenshots</summary>
+
+![Ledger showing saved transactions and filters](docs/screenshots/ledger-transactions.jpg)
+
+![Ledger showing account balances](docs/screenshots/ledger-accounts.jpg)
+
+</details>
+
+<details>
+<summary>Transaction testing screenshot</summary>
+
+![Transaction testing form with an accepted request and its response](docs/screenshots/transaction-testing.jpg)
+
+</details>
 
 ## Architecture
 
 ```mermaid
-flowchart TD
-    Client(["Client HTTP Requests"])
+flowchart LR
+    Client["HTTP client / operations console"]
+    Gateway["Fastify gateway"]
+    Redis[("Redis<br/>Rate limits and request keys")]
+    Kafka[("Kafka<br/>transactions")]
+    Worker["Worker<br/>Partition batches"]
+    Postgres[("PostgreSQL<br/>Ledger, balances, deduplication keys")]
+    DLQ[("Kafka<br/>transactions.dlq")]
 
-    subgraph Ingestion ["Ingestion Gateway (Fastify)"]
-        GW["POST /transactions"]
-        RL["Token Bucket Rate Limiter<br/>(Redis TIME in Lua)"]
-        IDEMP["Idempotency & SHA-256 Check<br/>(30s In-Flight Lease)"]
-        PROD["Kafka Producer<br/>(acks: -1)"]
-    end
-
-    subgraph StorageCache ["Storage & Streaming"]
-        R[("Redis 7<br/>Buckets & Cached 202s")]
-        K[["Kafka 3.7<br/>transactions Topic"]]
-        DLQ[["Kafka 3.7<br/>transactions.dlq Topic"]]
-    end
-
-    subgraph Persistence ["Persistence Layer"]
-        W["Background Worker<br/>(Batch Consumer)"]
-        PG[("PostgreSQL 15<br/>accounts & idempotency_keys")]
-    end
-
-    Client -->|"1. POST request"| GW
-    GW --> RL
-    RL <-->|"TIME & token checks"| R
-    GW --> IDEMP
-    IDEMP <-->|"In-flight lease & cache"| R
-    GW -->|"Publish event"| PROD
-    PROD -->|"Buffered messages"| K
-    GW -.->|"202 Accepted (queued)"| Client
-
-    K -->|"2. Fetch batch"| W
-    W -->|"3. SELECT FOR UPDATE (sorted)<br/>INSERT ON CONFLICT"| PG
-    W -.->|"4. Offset commit (after write)"| K
-    W -->|"5 failures -> DLQ"| DLQ
+    Client -->|"POST /transactions"| Gateway
+    Gateway <-->|"Check rate limit and request key"| Redis
+    Gateway -->|"Publish by organization and account"| Kafka
+    Kafka -.->|"Broker acknowledgement"| Gateway
+    Gateway -.->|"202 with transaction ID"| Client
+    Kafka -->|"Deliver batch"| Worker
+    Worker -->|"Lock accounts and commit ledger writes"| Postgres
+    Worker -.->|"Commit processed offsets"| Kafka
+    Worker -->|"Send failed records with error details"| DLQ
+    Client -->|"Read ledger and service status"| Gateway
+    Gateway -.->|"Read transactions and balances"| Postgres
 ```
 
-## Request Flow
+The gateway uses an atomic Redis Lua token bucket with Redis server time. An eligible request reserves its organization and request key for 30 seconds by default. The reservation stores a SHA-256 hash of the normalized body. The gateway sends the event with `acks: -1`, then caches the accepted response for 24 hours by default. If Kafka publishing fails, the gateway attempts to remove the matching in-flight reservation and returns `503`.
 
-1. Client sends `POST /transactions` with `x-tenant-id` and `x-idempotency-key`.
-2. Redis checks token bucket rate limit using Redis server `TIME` in Lua.
-3. Redis claims idempotency key with a short in-flight lease and checks body SHA-256 hash.
-4. Gateway publishes payload to Kafka topic `transactions` with `acks=-1`.
-5. Gateway flips key TTL to 24h and replies `202 Accepted` (`status: queued`).
-6. Worker consumes Kafka batches, locks accounts in Postgres, and commits offsets after write.
+The worker locks account rows in a consistent order and claims each organization and request key through a PostgreSQL unique constraint. Successful claims, ledger entries, and balance updates commit together. A replay can reach the worker after the Redis entry expires. The database claim prevents a second balance update.
 
-## Guarantees
+## HTTP API
 
-- **Delivery**: At-least-once. Messages are not lost if workers crash or fail.
-- **Deduplication**: Duplicates are prevented by a unique constraint on `(tenant_id, idempotency_key)` in Postgres (`ON CONFLICT DO NOTHING`). The financial effect is processed once. We do not claim exactly-once delivery.
-- **Publish Failure & Crash Window**: If Kafka publish fails, the Redis reservation is deleted and `503` is returned so the client can retry. An in-flight lease (30s) prevents permanent lockouts if the gateway process dies before Kafka publish succeeds.
-- **Broker Buffering**: When Postgres was stopped for 30 seconds during a load test, no messages were lost; the gateway kept returning `202`, and the worker resumed writing once Postgres was restarted.
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /` | Open the operations console. |
+| `GET /health` | Check Redis, Kafka, and PostgreSQL. A database-only failure returns `200` with status `degraded`. |
+| `POST /transactions` | Queue a transaction. Send `x-tenant-id` and `x-idempotency-key`, or the equivalent body fields. |
+| `GET /api/transactions` | List saved transactions. Supports `tenant_id`, `account_id`, and `limit`. |
+| `GET /api/accounts` | List account balances. Supports the same filters. |
+| `GET /api/metrics` | Read ledger totals, topic offsets, and worker lag. |
 
-## Known Limits & Honest Trade-offs
+```bash
+curl -i http://localhost:3000/transactions \
+  -H 'Content-Type: application/json' \
+  -H 'x-tenant-id: demo_north' \
+  -H 'x-idempotency-key: demo-request-001' \
+  --data '{"account_id":"settlement_01","amount":450}'
+```
 
-- **DLQ Ordering**: Poisoned messages that fail 5 times are sent to `transactions.dlq`. This skips the failed message and breaks FIFO per-account ordering for subsequent transactions on that account.
-- **Local Single Broker**: Docker Compose runs a single broker with `replication-factor=1` and `min.insync.replicas=1`. On a single broker, `acks: -1` provides no durability benefit over `acks: 1`.
-- **Redis TTL vs Database Permanent Dedupe**: If the Redis key expires (24h default), a duplicate request will re-publish to Kafka and return a new 202 ID. However, the balance is still only updated once because `idempotency_keys` in Postgres has no TTL and rejects duplicates.
-- **Throughput Disparity & Lag**: Ingestion throughput (~2,565 req/s) is much faster than database write throughput (~625 tx/s). Kafka buffers the consumer lag during high-concurrency bursts until the worker drains the queue.
-- **Single-Threaded Node**: The gateway runs as a single Node.js process on one thread. Ingestion rate is bounded by event-loop CPU execution.
+An accepted response has this shape. The gateway generates the transaction ID.
 
-## Measured Benchmarks
+```json
+{"status":"queued","id":"<transaction-id>"}
+```
 
-Measured on a single machine running Postgres 15, Redis 7, Kafka 3.7, Gateway, Worker, and k6.
+| Status | Meaning |
+| --- | --- |
+| `202 Accepted` | Kafka acknowledged the request or the gateway returned an earlier accepted response. |
+| `400 Bad Request` | A field is missing or invalid. |
+| `409 Conflict` | The same request is in progress. Follow `Retry-After`. |
+| `422 Unprocessable Entity` | The request key is already associated with a different body. |
+| `429 Too Many Requests` | The organization exceeded its rate limit. Follow `Retry-After`. |
+| `503 Service Unavailable` | The gateway could not complete a Redis check or publish to Kafka. |
 
-### Machine Specs
-- **CPU**: 12th Gen Intel Core i5-12450H (8 cores, 12 logical processors)
-- **RAM**: 16 GB
-- **OS**: Windows 11 / WSL2
-- **Process Count**: 1 Node.js gateway process (single thread), 1 worker process (single thread)
+Use a fresh request key for a new transaction. If the result of a previous attempt is uncertain, retry with the original key and the same details.
 
-### Results
+## Delivery and failure behavior
 
-| Metric | Measured Value | Notes |
-|---|---|---|
-| Ingestion Throughput | 2,565 req/s | HTTP POST -> Redis Lua -> Kafka publish |
-| Ingestion Success Rate | 100.00% (0 errors) | 102,617 requests over 40s (100 VUs) |
-| Ingestion p50 Latency | 21.91 ms | Immediate 202 acknowledgement |
-| Ingestion p90 Latency | 29.30 ms | Fastify + ioredis + kafkajs |
-| Ingestion p95 Latency | 32.83 ms | Gateway event loop |
-| Ingestion Max Latency | 90.58 ms | Peak burst latency |
-| Worker Write Throughput | ~625 tx/s | Batch consumer -> SELECT FOR UPDATE -> Postgres commit |
+- Kafka delivery can replay records. The database unique constraint protects the balance effect from repeat delivery.
+- The worker normally resolves valid records after PostgreSQL commits. In a mixed batch, it can resolve a later malformed record before an earlier valid record is saved. If the write then fails, KafkaJS can commit past that earlier record. See the [worker walkthrough](docs/CODE_WALKTHROUGH.md#workermainjs).
+- Malformed records go to the dead-letter topic immediately. Permanent database failures go there after five isolated attempts by default. Transient database failures leave that retry budget alone. Moving a record to the dead-letter topic breaks end-to-end ordering for that account.
+- The local setup has one Kafka broker. With replication factor and minimum in-sync replicas both set to one, `acks: -1` adds no replica durability over `acks: 1`.
+
+## Tests and results
+
+```bash
+npm run lint
+npm run test:unit
+npm test
+```
+
+The unit tests run without infrastructure. The full suite requires Kafka, Redis, and PostgreSQL.
+
+The full suite passed 10 tests, including an integration case that sends 10,000 concurrent requests with the same key. It checks for one Kafka event, one saved transaction, one database deduplication key, and a single balance update. It also checks that a replay returns the original transaction ID.
+
+## Load test
+
+Start the gateway with higher limits and run k6 against it:
+
+```bash
+RATE_CAPACITY=5000 RATE_PER_SECOND=5000 npm run gateway
+```
+
+```bash
+k6 run -e TARGET_URL=http://localhost:3000/transactions load_test.js
+```
+
+### Historical benchmark
+
+These measurements come from the earlier implementation, before the gateway and worker hardening. The run used one gateway and one worker, PostgreSQL 15, Redis 7, Kafka 3.7, and k6 on a Windows 11 / WSL2 machine with an Intel Core i5-12450H and 16 GB of RAM. It ran for 40 seconds with a peak of 100 virtual users and elevated rate limits.
+
+| Metric | Result |
+| --- | ---: |
+| HTTP ingestion throughput | 2,565 requests/s |
+| HTTP requests | 102,617 |
+| HTTP success rate | 100% |
+| HTTP latency p50 | 21.91 ms |
+| HTTP latency p90 | 29.30 ms |
+| HTTP latency p95 | 32.83 ms |
+| Maximum HTTP latency | 90.58 ms |
+| Worker write throughput | ~625 transactions/s |
+
+HTTP timings measure queue acceptance. Worker throughput measures database writes.
+
+## Further reading
+
+- [Code walkthrough](docs/CODE_WALKTHROUGH.md)
+- [Interview questions](docs/INTERVIEW_QA.md)

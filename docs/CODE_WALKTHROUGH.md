@@ -146,16 +146,15 @@ A successful POST acknowledges a Kafka send. PostgreSQL persistence happens late
 
 | Lines | What and why, with an example | What becomes unclear and the alternative |
 | --- | --- | --- |
-| 1–4 | Names the project and describes the gateway, worker and operations console. | Omitting the console would leave its place in the repo unexplained. A full product introduction would duplicate later setup detail. |
-| 5–32 | Explains environment settings, service startup, Node requirements and the two app processes. The console opens on the gateway port. | Skipping topic creation or workers can leave a broker-connected gateway without the expected processing path. A single launch script would need to own all process lifecycles. |
-| 33–47 | Separates lint and unit checks from the service-backed full test. | Running the full command without services can fail on startup. Unit tests alone cannot observe cross-service effects. |
-| 48–61 | Shows raised rate limits and the k6 command with an explicit endpoint. | Default limits can dominate the result. Using a worker benchmark instead measures a different stage. |
-| 62–70 | Lists routes and key HTTP outcomes, including 409 in flight. | Ignoring 409 can make clients treat a temporary conflict like a payload mismatch. An API spec could formalize these contracts separately. |
-| 71–113 | Diagrams the dependency paths, asynchronous handoff and DLQ. For example, the worker owns persistence while the gateway returns 202. | A synchronous-only diagram hides the buffering boundary. A sequence diagram would show acknowledgement order in more detail. |
-| 114–122 | Orders validation, request throttling, lease, Kafka send, cache completion and eventual database write. | Losing this order obscures why a completed replay is meaningful. A response matrix could show more edge cases. |
-| 123–129 | States intended delivery and dedupe behavior, the crash window and outage buffering. | Treating these as unconditional hides the mixed-batch offset caveat described above. A formal state machine could enumerate those boundary conditions. |
-| 130–137 | Covers DLQ ordering, single-broker durability, Redis/DB retention, lag and process topology. | Omitting topology can overstate acks -1. Omitting TTL can imply permanent replay of the original ID. |
-| 138–158 | Records the historical machine, workload and measured throughput and latency. Gateway throughput and worker throughput are separate measurements. | Quoting the figures without their pre-hardening scope implies a fresh result. Re-running would require defining the test environment again. |
+| 1–10 | Introduces the gateway, worker, and console. The overview screenshot shows the starting page with sample records. | Leading with installation alone would hide what the project does. |
+| 11–32 | Starts local services, installs locked dependencies, and launches both processes. The optional environment file is passed explicitly to Node. | Skipping topic creation or the worker can leave requests queued without the intended processing path. |
+| 33–55 | Guides the reader through a test submission and follows the transaction into the ledger. Expand the screenshots to see filters and the request log. | Showing only the request form would leave the queued-to-saved transition unexplained. |
+| 56–84 | Diagrams the gateway, stores, worker, and dead-letter path. The paragraphs explain the Redis lease and atomic ledger update. | A synchronous diagram would obscure the gap between Kafka acknowledgement and a saved transaction. |
+| 85–120 | Lists routes, shows a curl example, and explains HTTP outcomes. A retry with the same key can recover the original ID. | Omitting the status table would make a live reservation easy to confuse with reuse of a key for different data. |
+| 121–127 | Explains replay, the mixed-batch offset caveat, dead-letter behavior, and local Kafka durability. | Describing delivery without these limits would overstate what the worker and single broker guarantee. |
+| 128–139 | Lists the test commands and summarizes the concurrent-request integration result. | The test result verifies one specific scenario. A throughput run measures a different property. |
+| 140–168 | Shows how to run k6 with elevated rate limits and preserves the historical measurements with their test environment. | Presenting the figures without their historical scope would imply a new benchmark. |
+| 169–172 | Links to the source walkthrough and interview questions. | Keeping these details in separate documents makes the README easier to scan. |
 
 ## gateway/validation.js
 
