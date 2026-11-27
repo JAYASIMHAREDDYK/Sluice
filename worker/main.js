@@ -99,8 +99,8 @@ async function read() {
       for (const msg of batch.messages) {
         try {
           items.push({
-            raw: msg,
-            data: JSON.parse(msg.value.toString())
+            message: msg,
+            transaction: JSON.parse(msg.value.toString())
           });
         } catch (err) {
           console.error('unparseable message skipped:', err.message);
@@ -114,28 +114,28 @@ async function read() {
       }
 
       try {
-        await saveTransactions(pool, items.map(item => item.data));
+        await saveTransactions(pool, items.map(item => item.transaction));
         for (const item of items) {
-          attemptCounts.delete(item.raw.offset);
-          resolveOffset(item.raw.offset);
+          attemptCounts.delete(item.message.offset);
+          resolveOffset(item.message.offset);
         }
       } catch (err) {
         console.error('batch processing failed:', err.message);
         // process items one by one on batch failure to isolate poisoned messages
         for (const item of items) {
-          const attempts = (attemptCounts.get(item.raw.offset) || 0) + 1;
-          attemptCounts.set(item.raw.offset, attempts);
+          const attempts = (attemptCounts.get(item.message.offset) || 0) + 1;
+          attemptCounts.set(item.message.offset, attempts);
 
           try {
-            await saveTransactions(pool, [item.data]);
-            attemptCounts.delete(item.raw.offset);
-            resolveOffset(item.raw.offset);
+            await saveTransactions(pool, [item.transaction]);
+            attemptCounts.delete(item.message.offset);
+            resolveOffset(item.message.offset);
           } catch (itemErr) {
             if (attempts >= 5) {
               // dead letter after 5 attempts so bad payload does not block healthy partitions forever
-              await sendToDeadLetters(producer, DLQ_TOPIC, item.data, itemErr.message);
-              attemptCounts.delete(item.raw.offset);
-              resolveOffset(item.raw.offset);
+              await sendToDeadLetters(producer, DLQ_TOPIC, item.transaction, itemErr.message);
+              attemptCounts.delete(item.message.offset);
+              resolveOffset(item.message.offset);
             } else {
               throw itemErr;
             }
